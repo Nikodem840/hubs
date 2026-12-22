@@ -1,5 +1,5 @@
--- LIK PORTABLE FARM HUB | MADE BY LIK
--- Mobile Fly + Auto-Benchpress + Invisibility + Stats Inspector + Dedicated Fling Window
+-- LIK PORTABLE FARM HUB | MADE BY LIK (EXPANDED)
+-- Mobile Fly + Raft Dumbbell Burst + Custom Speed/Jump + Spawn Bubble + Target Reset
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -7,6 +7,7 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 local VirtualUser = game:GetService("VirtualUser")
+local TeleportService = game:GetService("TeleportService")
 local CoreGui = game:GetService("CoreGui")
 
 local LocalPlayer = Players.LocalPlayer
@@ -46,12 +47,16 @@ local RUN_TIME = 24 * 60 * 60
 local START_CLOCK = os.clock()
 local BURST_PER_FRAME = 15
 
+-- Raft Dumbbell Config (user-provided)
+local RAFT_BURST_PER_TICK = 100
+local RAFT_SPAWN_THREADS = 2
+
 local BAG_CFRAMES = {
 	bag = CFrame.new(-150.175339, 17.7124176, 138.312851),
 	player = CFrame.new(-150.075424, 17.7124176, 140.618729),
 }
-local BAG_SNAP_DISTANCE = 1.65 -- tight contact distance facing the bag
-local BAG_EXPAND_SIZE = Vector3.new(12, 12, 12) -- optional local hitbox aid
+local BAG_SNAP_DISTANCE = 1.65
+local BAG_EXPAND_SIZE = Vector3.new(12, 12, 12)
 
 local function within24h()
 	return _G.LIK and ((os.clock() - START_CLOCK) < RUN_TIME)
@@ -88,10 +93,18 @@ local function setStatus(text)
 	end
 end
 
+local function stopRaftDumbbell()
+	_G.Raft = false
+	_G.RaftToken = (_G.RaftToken or 0) + 1
+end
+
 local function stopFarm(key)
 	States[key] = false
+	if key == "dumbbell" then
+		stopRaftDumbbell()
+	end
 	if Threads[key] then
-		task.cancel(Threads[key])
+		pcall(task.cancel, Threads[key])
 		Threads[key] = nil
 	end
 	if PillSync[key] then
@@ -101,10 +114,12 @@ end
 
 local function stopAllFarms()
 	for key in pairs(States) do
-		if key ~= "fly_mode" and key ~= "invis_mode" and key ~= "fling_active" and key ~= "bag_expand" then
+		local keepToggle = (key == "fly_mode" or key == "invis_mode" or key == "fling_active" or key == "bag_expand" or key == "noclip_mode" or key == "low_grav" or key == "spawn_shield" or key == "inf_jump" or key == "fov_pulse" or key == "headless_local")
+		if not keepToggle then
 			stopFarm(key)
 		end
 	end
+	stopRaftDumbbell()
 	setStatus("Stopped all farms • Anti-AFK ON")
 end
 
@@ -126,6 +141,42 @@ local function startLoopFarm(key, fn)
 	end)
 end
 
+-- Raft Dumbbell Worker
+local function startRaftDumbbell()
+	stopFarm("dumbbell")
+	local remote = DumbellRemote or (Remotes and Remotes:FindFirstChild("Dumbell"))
+	if not remote then
+		setStatus("Dumbell remote not found")
+		return
+	end
+
+	States["dumbbell"] = true
+	if PillSync["dumbbell"] then PillSync["dumbbell"](true) end
+
+	_G.Raft = true
+	_G.RaftToken = (_G.RaftToken or 0) + 1
+	local myToken = _G.RaftToken
+
+	local function spamWorker()
+		local nextHand = 1
+		while States["dumbbell"] and _G.Raft and _G.RaftToken == myToken and within24h() do
+			for _ = 1, RAFT_BURST_PER_TICK do
+				pcall(function()
+					remote:FireServer("Rep", nextHand)
+				end)
+				nextHand = (nextHand == 1) and 2 or 1
+			end
+			task.wait()
+		end
+	end
+
+	for _ = 1, RAFT_SPAWN_THREADS do
+		task.spawn(spamWorker)
+	end
+	setStatus("Running: Raft Dumbbell Burst")
+end
+
+-- Bag Hitbox Expand
 local SavedBagSizes = {}
 local function setBagHitboxExpand(enabled)
 	States["bag_expand"] = enabled
@@ -262,29 +313,9 @@ local function SyncBenchpress()
 	end)
 end
 
-local function EnsureDumbellEquipped()
-	local char = LocalPlayer.Character
-	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
-	if not char or not backpack then return end
-	local humanoid = char:FindFirstChildOfClass("Humanoid")
-	if not humanoid then return end
-	for _, item in ipairs(char:GetChildren()) do
-		if item:IsA("Tool") and item.Name:lower():find("dumb") then
-			return item
-		end
-	end
-	for _, item in ipairs(backpack:GetChildren()) do
-		if item:IsA("Tool") and item.Name:lower():find("dumb") then
-			pcall(function() humanoid:EquipTool(item) end)
-			return item
-		end
-	end
-end
-
-local lastDumbEquip = 0
 local lastBagSync = 0
 
--- Local Stats Helpers
+-- Local Stats & Movement Overrides (Unlimited custom WalkSpeed & JumpForce)
 local StatOverrides = {
 	WalkSpeed = nil,
 	JumpPower = nil,
@@ -293,10 +324,14 @@ local StatOverrides = {
 local function applyStatOverrides()
 	local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
 	if not hum then return end
-	if StatOverrides.WalkSpeed then hum.WalkSpeed = StatOverrides.WalkSpeed end
+	if StatOverrides.WalkSpeed then
+		pcall(function() hum.WalkSpeed = StatOverrides.WalkSpeed end)
+	end
 	if StatOverrides.JumpPower then
-		hum.UseJumpPower = true
-		hum.JumpPower = StatOverrides.JumpPower
+		pcall(function()
+			hum.UseJumpPower = true
+			hum.JumpPower = StatOverrides.JumpPower
+		end)
 	end
 end
 
@@ -371,6 +406,209 @@ local function setLocalValueStat(statName, newValue)
 		end
 	end
 	setStatus("Stat not found: " .. cleanName)
+end
+
+-- Spawn Protection Bubble (Client ForceField)
+local SpawnBubbleConn = nil
+local function syncSpawnBubble(enabled)
+	local char = LocalPlayer.Character
+	if not char then return end
+	local existingFF = char:FindFirstChild("LikSpawnBubble")
+	if enabled then
+		if not existingFF then
+			local ff = Instance.new("ForceField")
+			ff.Name = "LikSpawnBubble"
+			ff.Visible = true
+			ff.Parent = char
+		end
+	elseif existingFF then
+		existingFF:Destroy()
+	end
+end
+
+local function setSpawnProtection(enabled)
+	States["spawn_shield"] = enabled
+	if PillSync["spawn_shield"] then PillSync["spawn_shield"](enabled) end
+	if SpawnBubbleConn then
+		SpawnBubbleConn:Disconnect()
+		SpawnBubbleConn = nil
+	end
+	syncSpawnBubble(enabled)
+	if enabled then
+		SpawnBubbleConn = RunService.Heartbeat:Connect(function()
+			if States["spawn_shield"] then
+				syncSpawnBubble(true)
+			end
+		end)
+		setStatus("Spawn Bubble: ON (client ForceField)")
+	else
+		setStatus("Spawn Bubble: OFF")
+	end
+end
+
+-- Infinite Jump
+local InfJumpConn = nil
+local function setInfiniteJump(enabled)
+	States["inf_jump"] = enabled
+	if PillSync["inf_jump"] then PillSync["inf_jump"](enabled) end
+	if InfJumpConn then
+		InfJumpConn:Disconnect()
+		InfJumpConn = nil
+	end
+	if enabled then
+		InfJumpConn = UserInputService.JumpRequest:Connect(function()
+			if not States["inf_jump"] then return end
+			local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+			if hum then
+				hum:ChangeState(Enum.HumanoidStateType.Jumping)
+			end
+		end)
+		setStatus("Infinite Jump: ON")
+	else
+		setStatus("Infinite Jump: OFF")
+	end
+end
+
+-- FOV Pulse / Disco
+local FovConn = nil
+local BaseFov = nil
+local function setFovPulse(enabled)
+	States["fov_pulse"] = enabled
+	if PillSync["fov_pulse"] then PillSync["fov_pulse"](enabled) end
+	if FovConn then
+		FovConn:Disconnect()
+		FovConn = nil
+	end
+	local cam = workspace.CurrentCamera
+	if not enabled then
+		if cam and BaseFov then cam.FieldOfView = BaseFov end
+		BaseFov = nil
+		setStatus("FOV Pulse: OFF")
+		return
+	end
+	if cam then
+		BaseFov = cam.FieldOfView
+		FovConn = RunService.RenderStepped:Connect(function()
+			if not States["fov_pulse"] or not workspace.CurrentCamera then return end
+			workspace.CurrentCamera.FieldOfView = BaseFov + math.sin(os.clock() * 6) * 18
+		end)
+	end
+	setStatus("FOV Pulse: ON")
+end
+
+-- Headless (Local)
+local SavedHeadTrans = nil
+local function setHeadlessLocal(enabled)
+	States["headless_local"] = enabled
+	if PillSync["headless_local"] then PillSync["headless_local"](enabled) end
+	local head = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Head")
+	if not head or not head:IsA("BasePart") then return end
+	if enabled then
+		if SavedHeadTrans == nil then SavedHeadTrans = head.Transparency end
+		head.Transparency = 1
+		for _, d in ipairs(head:GetDescendants()) do
+			if d:IsA("Decal") then d.Transparency = 1 end
+		end
+		setStatus("Local Headless: ON")
+	else
+		if SavedHeadTrans ~= nil then head.Transparency = SavedHeadTrans end
+		SavedHeadTrans = nil
+		for _, d in ipairs(head:GetDescendants()) do
+			if d:IsA("Decal") then d.Transparency = 0 end
+		end
+		setStatus("Local Headless: OFF")
+	end
+end
+
+-- Tangibility / Noclip Controller
+local SavedNoclipCollide = {}
+local NoclipConn = nil
+
+local function setNoclip(enabled)
+	States["noclip_mode"] = enabled
+	if PillSync["noclip_mode"] then PillSync["noclip_mode"](enabled) end
+
+	if NoclipConn then
+		NoclipConn:Disconnect()
+		NoclipConn = nil
+	end
+
+	if not enabled then
+		local char = LocalPlayer.Character
+		if char then
+			for part, wasCollide in pairs(SavedNoclipCollide) do
+				if part and part.Parent then
+					pcall(function() part.CanCollide = wasCollide end)
+				end
+			end
+		end
+		table.clear(SavedNoclipCollide)
+		setStatus("Noclip / Tangibility: OFF")
+		return
+	end
+
+	NoclipConn = RunService.Stepped:Connect(function()
+		local char = LocalPlayer.Character
+		if not char then return end
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then
+				if SavedNoclipCollide[part] == nil then
+					SavedNoclipCollide[part] = part.CanCollide
+				end
+				part.CanCollide = false
+			end
+		end
+	end)
+	setStatus("Noclip / Tangibility: ON (pass through)")
+end
+
+-- Low Gravity Toggle
+local SavedGravity = nil
+local function setLowGravity(enabled)
+	States["low_grav"] = enabled
+	if PillSync["low_grav"] then PillSync["low_grav"](enabled) end
+
+	if enabled then
+		if SavedGravity == nil then SavedGravity = workspace.Gravity end
+		workspace.Gravity = 35
+		setStatus("Low Gravity: ON (35)")
+	else
+		if SavedGravity ~= nil then
+			workspace.Gravity = SavedGravity
+			SavedGravity = nil
+		else
+			workspace.Gravity = 196.2
+		end
+		setStatus("Low Gravity: OFF")
+	end
+end
+
+-- Click-TP Toggle
+local ClickTpConn = nil
+local function setClickTp(enabled)
+	States["click_tp"] = enabled
+	if PillSync["click_tp"] then PillSync["click_tp"](enabled) end
+
+	if ClickTpConn then
+		ClickTpConn:Disconnect()
+		ClickTpConn = nil
+	end
+	if not enabled then
+		setStatus("Click-TP: OFF")
+		return
+	end
+
+	local mouse = LocalPlayer:GetMouse()
+	ClickTpConn = mouse.Button1Down:Connect(function()
+		if not States["click_tp"] then return end
+		local char = LocalPlayer.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if hrp and mouse.Hit then
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.CFrame = CFrame.new(mouse.Hit.Position + Vector3.new(0, 3, 0))
+		end
+	end)
+	setStatus("Click-TP: ON (Tap/Click ground)")
 end
 
 -- Mobile + PC Fly Controller
@@ -453,49 +691,94 @@ local function setFly(enabled)
 	setStatus("Fly ON (Thumbstick/WASD + UP/DN)")
 end
 
--- Invisibility Controller
+-- Invisibility Controller (Best-effort + FE note)
 local SavedTransparency = {}
+local InvisConn = nil
+
+local function applyInvisToCharacter(char, enabled)
+	if not char then return end
+	for _, obj in ipairs(char:GetDescendants()) do
+		if obj:IsA("BasePart") or obj:IsA("Decal") then
+			if enabled then
+				if SavedTransparency[obj] == nil then
+					SavedTransparency[obj] = obj.Transparency
+				end
+				pcall(function()
+					obj.Transparency = 1
+					if obj:IsA("BasePart") then
+						obj.LocalTransparencyModifier = 1
+					end
+				end)
+			else
+				if SavedTransparency[obj] ~= nil then
+					pcall(function() obj.Transparency = SavedTransparency[obj] end)
+					SavedTransparency[obj] = nil
+				end
+				if obj:IsA("BasePart") then
+					pcall(function() obj.LocalTransparencyModifier = 0 end)
+				end
+			end
+		elseif obj:IsA("BillboardGui") or obj:IsA("SurfaceGui") then
+			if enabled then
+				if SavedTransparency[obj] == nil then SavedTransparency[obj] = obj.Enabled end
+				pcall(function() obj.Enabled = false end)
+			elseif SavedTransparency[obj] ~= nil then
+				pcall(function() obj.Enabled = SavedTransparency[obj] end)
+				SavedTransparency[obj] = nil
+			end
+		end
+	end
+end
+
 local function setInvisible(enabled)
 	States["invis_mode"] = enabled
 	if PillSync["invis_mode"] then PillSync["invis_mode"](enabled) end
 
-	local char = LocalPlayer.Character
-	if not char then return end
-
-	for _, obj in ipairs(char:GetDescendants()) do
-		if obj:IsA("BasePart") or obj:IsA("Decal") then
-			if enabled then
-				if SavedTransparency[obj] == nil then SavedTransparency[obj] = obj.Transparency end
-				obj.Transparency = 1
-				if obj:IsA("BasePart") then obj.LocalTransparencyModifier = 1 end
-			else
-				if SavedTransparency[obj] ~= nil then
-					obj.Transparency = SavedTransparency[obj]
-					SavedTransparency[obj] = nil
-				end
-				if obj:IsA("BasePart") then obj.LocalTransparencyModifier = 0 end
-			end
-		end
+	if InvisConn then
+		InvisConn:Disconnect()
+		InvisConn = nil
 	end
 
-	setStatus(enabled and "Invisibility: ON" or "Invisibility: OFF")
+	local char = LocalPlayer.Character
+	applyInvisToCharacter(char, enabled)
+
+	if enabled then
+		InvisConn = RunService.Heartbeat:Connect(function()
+			if not States["invis_mode"] then return end
+			applyInvisToCharacter(LocalPlayer.Character, true)
+		end)
+		setStatus("Invis ON (FE: others may still see rig)")
+	else
+		table.clear(SavedTransparency)
+		setStatus("Invisibility: OFF")
+	end
 end
 
--- Fling Controller (No-Spin, Map-Safe Impulse)
+-- Fling & Target Controller (No-Spin, Auto-Return)
 local Fling = {
 	Target = nil,
 	Active = false,
 	Thread = nil,
 	SavedCFrame = nil,
 	SavedCollide = {},
+	Spectating = false,
 }
+
+local function restoreCamera()
+	local cam = workspace.CurrentCamera
+	local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+	if cam and hum then
+		cam.CameraType = Enum.CameraType.Custom
+		cam.CameraSubject = hum
+	end
+end
 
 local function restoreCharacterAfterFling()
 	local char = LocalPlayer.Character
 	if char then
 		for part, wasCollide in pairs(Fling.SavedCollide) do
 			if part and part.Parent then
-				part.CanCollide = wasCollide
+				pcall(function() part.CanCollide = wasCollide end)
 			end
 		end
 		local hrp = char:FindFirstChild("HumanoidRootPart")
@@ -513,6 +796,9 @@ local function restoreCharacterAfterFling()
 	end
 	table.clear(Fling.SavedCollide)
 	Fling.SavedCFrame = nil
+	if not Fling.Spectating then
+		restoreCamera()
+	end
 end
 
 local function stopFling()
@@ -533,9 +819,8 @@ local function startFling(targetPlayer)
 		return
 	end
 	stopFling()
-	if Fly.Active then
-		setFly(false)
-	end
+	if Fly.Active then setFly(false) end
+
 	Fling.Target = targetPlayer
 	Fling.Active = true
 	States["fling_active"] = true
@@ -568,16 +853,15 @@ local function startFling(targetPlayer)
 
 	local lv = Instance.new("BodyVelocity")
 	lv.Name = "LikFlingVel"
-	lv.MaxForce = Vector3.new(1e5, 8e4, 1e5)
-	lv.P = 1e4
+	lv.MaxForce = Vector3.new(1e6, 1e6, 1e6)
+	lv.P = 1e5
 	lv.Parent = hrp
 
 	setStatus("Flinging (No-Spin): " .. targetPlayer.Name)
 
 	Fling.Thread = task.spawn(function()
 		local startTick = os.clock()
-		local phase = 0
-		while Fling.Active and (os.clock() - startTick) < 12 do
+		while Fling.Active and (os.clock() - startTick) < 10 do
 			local target = Fling.Target
 			if not target or not target.Parent then break end
 			local tChar = target.Character
@@ -589,26 +873,19 @@ local function startFling(targetPlayer)
 				break
 			end
 
-			phase += 0.35
 			pcall(function()
-				-- Keep own rotation zeroed so you don't launch yourself off the map
 				root.AssemblyAngularVelocity = Vector3.zero
-
-				-- Micro-orbit contact around target HRP (no spin)
-				local orbit = Vector3.new(math.cos(phase) * 1.4, 0, math.sin(phase) * 1.4)
-				local lead = tHrp.AssemblyLinearVelocity * 0.12
-				local targetPos = tHrp.Position + orbit + lead
-
-				-- Clamp distance from saved origin/anchor to avoid voiding yourself
-				if Fling.SavedCFrame and (targetPos - Fling.SavedCFrame.Position).Magnitude > 220 then
-					targetPos = tHrp.Position + orbit
+				local lead = tHrp.AssemblyLinearVelocity * 0.15
+				local contactPos = tHrp.Position + lead
+				if Fling.SavedCFrame and (contactPos - Fling.SavedCFrame.Position).Magnitude > 260 then
+					contactPos = tHrp.Position
 				end
-
-				root.CFrame = CFrame.lookAt(targetPos, tHrp.Position)
-				local pushDir = (tHrp.Position - root.Position)
-				if pushDir.Magnitude > 0.01 then pushDir = pushDir.Unit else pushDir = Vector3.new(0, 0, -1) end
-				lv.Velocity = (pushDir * 95) + Vector3.new(0, 42, 0)
-				root.AssemblyLinearVelocity = lv.Velocity
+				root.CFrame = CFrame.new(contactPos, contactPos + tHrp.CFrame.LookVector)
+				local dir = (tHrp.Position - root.Position)
+				local push = (dir.Magnitude > 0.05) and dir.Unit or Vector3.new(0, 0, -1)
+				local vel = (push * 140) + Vector3.new(0, 65, 0)
+				lv.Velocity = vel
+				root.AssemblyLinearVelocity = vel
 			end)
 			RunService.Heartbeat:Wait()
 		end
@@ -616,8 +893,34 @@ local function startFling(targetPlayer)
 	end)
 end
 
+local function resetTargetPlayer(targetPlayer)
+	if not targetPlayer or not targetPlayer.Parent then
+		setStatus("Reset: Select a player first")
+		return
+	end
+	if targetPlayer == LocalPlayer then
+		local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+		if hum then hum.Health = 0 end
+		setStatus("Resetting self...")
+		return
+	end
+	local tChar = targetPlayer.Character
+	local tHum = tChar and tChar:FindFirstChildOfClass("Humanoid")
+	local ok = false
+	if tHum then
+		ok = pcall(function() tHum.Health = 0 end)
+	end
+	if ok and tHum and tHum.Health == 0 then
+		setStatus("Reset applied to " .. targetPlayer.Name .. " (local/FE)")
+	else
+		setStatus("Reset blocked by FE server for " .. targetPlayer.Name)
+	end
+end
+
 LocalPlayer.CharacterAdded:Connect(function()
 	SavedTransparency = {}
+	SavedHeadTrans = nil
+	table.clear(SavedNoclipCollide)
 	table.clear(Fling.SavedCollide)
 	Fling.SavedCFrame = nil
 	if Fling.Active then stopFling() end
@@ -625,6 +928,11 @@ LocalPlayer.CharacterAdded:Connect(function()
 	applyStatOverrides()
 	if Fly.Active then setFly(true) end
 	if States["invis_mode"] then setInvisible(true) end
+	if States["noclip_mode"] then setNoclip(true) end
+	if States["low_grav"] then setLowGravity(true) end
+	if States["spawn_shield"] then setSpawnProtection(true) end
+	if States["inf_jump"] then setInfiniteJump(true) end
+	if States["headless_local"] then setHeadlessLocal(true) end
 end)
 
 Players.PlayerRemoving:Connect(function(plr)
@@ -675,15 +983,6 @@ local Farms = {
 		task.spawn(FireBurst, DoubleRegRemote, 1)
 	end,
 	DoubleRegSolo = function() FireBurst(DoubleRegRemote, 2) end,
-	DumbbellFarm = function()
-		local now = os.clock()
-		if (now - lastDumbEquip) >= 0.5 then
-			lastDumbEquip = now
-			EnsureDumbellEquipped()
-			if DumbellRemote then pcall(function() DumbellRemote:FireServer("Equip") end) end
-		end
-		FireBurst(DumbellRemote, 3, "Rep", math.random(1, 2))
-	end,
 	BenchPlusPushUp = function()
 		SyncBenchpress()
 		task.spawn(FireBurst, BenchRemote, 1, 2.5)
@@ -742,8 +1041,8 @@ ba.Parent = parentGui
 
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "MainFrame"
-mainFrame.Size = UDim2.new(0, 350, 0, 380)
-mainFrame.Position = UDim2.new(0.66, 0, 0.14, 0)
+mainFrame.Size = UDim2.new(0, 368, 0, 420)
+mainFrame.Position = UDim2.new(0.64, 0, 0.11, 0)
 mainFrame.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
 mainFrame.BorderSizePixel = 0
 mainFrame.Active = true
@@ -830,6 +1129,13 @@ stopAllBtn.MouseButton1Click:Connect(function()
 	stopAllFarms()
 	stopFling()
 	setFly(false)
+	setNoclip(false)
+	setClickTp(false)
+	setLowGravity(false)
+	setSpawnProtection(false)
+	setInfiniteJump(false)
+	setFovPulse(false)
+	setHeadlessLocal(false)
 end)
 
 local da = Instance.new("Frame")
@@ -998,6 +1304,63 @@ local function addActionButton(labelText, tagText, cb)
 	end)
 end
 
+local function addNumberSetterRow(labelText, placeholderVal, buttonText, onApply)
+	orderIdx += 1
+	local row = Instance.new("Frame")
+	row.LayoutOrder = orderIdx
+	row.Size = UDim2.new(1, 0, 0, 36)
+	row.BackgroundColor3 = Color3.fromRGB(16, 18, 23)
+	row.Parent = scroll
+	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
+	local rStroke = Instance.new("UIStroke")
+	rStroke.Color = Color3.fromRGB(45, 50, 64)
+	rStroke.Thickness = 1
+	rStroke.Parent = row
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(0.42, -8, 1, 0)
+	lbl.Position = UDim2.new(0, 10, 0, 0)
+	lbl.BackgroundTransparency = 1
+	lbl.Font = Enum.Font.GothamMedium
+	lbl.Text = labelText
+	lbl.TextColor3 = Color3.fromRGB(235, 245, 255)
+	lbl.TextSize = 11
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Parent = row
+
+	local numBox = Instance.new("TextBox")
+	numBox.Size = UDim2.new(0.28, -6, 0, 24)
+	numBox.Position = UDim2.new(0.42, 0, 0.5, -12)
+	numBox.BackgroundColor3 = Color3.fromRGB(30, 33, 42)
+	numBox.Font = Enum.Font.Gotham
+	numBox.PlaceholderText = placeholderVal
+	numBox.Text = ""
+	numBox.TextColor3 = Color3.fromRGB(0, 255, 255)
+	numBox.TextSize = 11
+	numBox.Parent = row
+	Instance.new("UICorner", numBox).CornerRadius = UDim.new(0, 5)
+
+	local applyBtn = Instance.new("TextButton")
+	applyBtn.Size = UDim2.new(0.3, -8, 0, 24)
+	applyBtn.Position = UDim2.new(0.7, 2, 0.5, -12)
+	applyBtn.BackgroundColor3 = Color3.fromRGB(45, 50, 64)
+	applyBtn.Font = Enum.Font.GothamBold
+	applyBtn.Text = buttonText
+	applyBtn.TextColor3 = Color3.fromRGB(0, 255, 170)
+	applyBtn.TextSize = 10
+	applyBtn.Parent = row
+	Instance.new("UICorner", applyBtn).CornerRadius = UDim.new(0, 5)
+
+	applyBtn.MouseButton1Click:Connect(function()
+		local n = tonumber(numBox.Text)
+		if not n then
+			setStatus("Enter a valid number for " .. labelText)
+			return
+		end
+		onApply(n)
+	end)
+end
+
 local function addStatSetterRow(placeholderStat, placeholderVal, buttonText)
 	orderIdx += 1
 	local row = Instance.new("Frame")
@@ -1064,7 +1427,9 @@ addSection("Strength Farm (Turbo Grind)")
 addToggleButton("Turbo JumpKick + Bag (No Jump)", "turbo_strength", Farms.TurboJumpKick)
 addToggleButton("Ghost JumpKick + DoubleReg", "ghost_combo", Farms.GhostJumpAndReg)
 addToggleButton("DoubleReg Solo", "double_reg", Farms.DoubleRegSolo)
-addToggleButton("Dumbbell Auto-Equip + Rep", "dumbbell", Farms.DumbbellFarm)
+addToggleButton("Raft Dumbbell Burst (2x100)", "dumbbell", nil, function(enabled)
+	if enabled then startRaftDumbbell() else stopFarm("dumbbell"); setStatus("Stopped: Raft Dumbbell") end
+end)
 
 addSection("Pushup & Stamina")
 addToggleButton("Bench + PushUp (Simultaneous)", "bench_push", Farms.BenchPlusPushUp)
@@ -1075,6 +1440,43 @@ addToggleButton("SitUp Solo", "sit_solo", Farms.SitUpSolo)
 addToggleButton("Stamina / Treadmill (9x Burst)", "tread_stamina", Farms.TreadStamina)
 addToggleButton("PunchingBag CFrame + VIM", "bag_farm", Farms.PunchingBag)
 addToggleButton("Bag Hitbox Expand (Local)", "bag_expand", nil, setBagHitboxExpand)
+
+addSection("Movement, Speed & Jump")
+addNumberSetterRow("Custom WalkSpeed", "e.g. 120", "SET SPD", function(val)
+	StatOverrides.WalkSpeed = math.max(0, val)
+	applyStatOverrides()
+	setStatus("Custom WalkSpeed -> " .. tostring(StatOverrides.WalkSpeed))
+end)
+addNumberSetterRow("Custom JumpForce", "e.g. 150", "SET JMP", function(val)
+	StatOverrides.JumpPower = math.max(0, val)
+	applyStatOverrides()
+	setStatus("Custom JumpForce -> " .. tostring(StatOverrides.JumpPower))
+end)
+addToggleButton("Spawn Protection (Bubble)", "spawn_shield", nil, setSpawnProtection)
+addToggleButton("Noclip / Pass-Through", "noclip_mode", nil, setNoclip)
+addToggleButton("Invisibility (Best-Effort)", "invis_mode", nil, setInvisible)
+addToggleButton("Fly Mode (Mobile + PC)", "fly_mode", nil, setFly)
+addToggleButton("Infinite Jump", "inf_jump", nil, setInfiniteJump)
+addToggleButton("Click-TP (Tap/Click)", "click_tp", nil, setClickTp)
+addToggleButton("Low Gravity (35)", "low_grav", nil, setLowGravity)
+
+addSection("Fun & Recovery")
+addToggleButton("FOV Pulse", "fov_pulse", nil, setFovPulse)
+addToggleButton("Local Headless", "headless_local", nil, setHeadlessLocal)
+addActionButton("Rejoin Current Server", "HOP", function()
+	TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
+end)
+addActionButton("Sit-Break / Unstick", "FIX", function()
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if hum then hum.Sit = false; hum.PlatformStand = false end
+	if hrp then
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+		hrp.CFrame = hrp.CFrame + Vector3.new(0, 4, 0)
+	end
+end)
 
 addSection("Utils")
 addActionButton("No Stun (Stats & Remote)", "RUN", function()
@@ -1112,10 +1514,6 @@ addActionButton("Invite Dojo Players", "RUN", function()
 	end
 end)
 
-addSection("Movement")
-addToggleButton("Invisibility (Local)", "invis_mode", nil, setInvisible)
-addToggleButton("Fly Mode (Mobile + PC)", "fly_mode", nil, setFly)
-
 addSection("Stats (Local Only)")
 addActionButton("Read Stat Names & Values", "READ", inspectStatsToOutput)
 addStatSetterRow("Stat Name", "Value", "SET LOCAL")
@@ -1143,11 +1541,11 @@ _b.TextColor3 = Color3.fromRGB(150, 175, 200)
 _b.TextSize = 11
 _b.Parent = da
 
--- Dedicated Fling Window
+-- Dedicated Fling & Target Window
 local flingFrame = Instance.new("Frame")
 flingFrame.Name = "FlingWindow"
-flingFrame.Size = UDim2.new(0, 290, 0, 320)
-flingFrame.Position = UDim2.new(0.34, 0, 0.18, 0)
+flingFrame.Size = UDim2.new(0, 304, 0, 382)
+flingFrame.Position = UDim2.new(0.32, 0, 0.14, 0)
 flingFrame.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
 flingFrame.BorderSizePixel = 0
 flingFrame.Visible = false
@@ -1172,7 +1570,7 @@ flingTitle.Size = UDim2.new(1, -80, 1, 0)
 flingTitle.Position = UDim2.new(0, 12, 0, 0)
 flingTitle.BackgroundTransparency = 1
 flingTitle.Font = Enum.Font.GothamBold
-flingTitle.Text = "Fling Panel"
+flingTitle.Text = "Fling & Target Panel"
 flingTitle.TextColor3 = Color3.fromRGB(235, 245, 255)
 flingTitle.TextSize = 13
 flingTitle.TextXAlignment = Enum.TextXAlignment.Left
@@ -1212,7 +1610,7 @@ flingTargetLbl.Parent = flingFrame
 Instance.new("UICorner", flingTargetLbl).CornerRadius = UDim.new(0, 6)
 
 local playerScroll = Instance.new("ScrollingFrame")
-playerScroll.Size = UDim2.new(1, -20, 1, -142)
+playerScroll.Size = UDim2.new(1, -20, 1, -214)
 playerScroll.Position = UDim2.new(0, 10, 0, 72)
 playerScroll.BackgroundColor3 = Color3.fromRGB(16, 18, 23)
 playerScroll.BorderSizePixel = 0
@@ -1232,6 +1630,39 @@ pPad.PaddingLeft = UDim.new(0, 6)
 pPad.PaddingRight = UDim.new(0, 6)
 pPad.PaddingBottom = UDim.new(0, 6)
 pPad.Parent = playerScroll
+
+local specBtn = Instance.new("TextButton")
+specBtn.Size = UDim2.new(0.5, -14, 0, 28)
+specBtn.Position = UDim2.new(0, 10, 1, -134)
+specBtn.BackgroundColor3 = Color3.fromRGB(45, 50, 64)
+specBtn.Font = Enum.Font.GothamBold
+specBtn.Text = "SPECTATE: OFF"
+specBtn.TextColor3 = Color3.fromRGB(0, 255, 255)
+specBtn.TextSize = 10
+specBtn.Parent = flingFrame
+Instance.new("UICorner", specBtn).CornerRadius = UDim.new(0, 6)
+
+local gotoBtn = Instance.new("TextButton")
+gotoBtn.Size = UDim2.new(0.5, -14, 0, 28)
+gotoBtn.Position = UDim2.new(0.5, 4, 1, -134)
+gotoBtn.BackgroundColor3 = Color3.fromRGB(45, 50, 64)
+gotoBtn.Font = Enum.Font.GothamBold
+gotoBtn.Text = "GOTO TP"
+gotoBtn.TextColor3 = Color3.fromRGB(0, 255, 170)
+gotoBtn.TextSize = 10
+gotoBtn.Parent = flingFrame
+Instance.new("UICorner", gotoBtn).CornerRadius = UDim.new(0, 6)
+
+local resetTargetBtn = Instance.new("TextButton")
+resetTargetBtn.Size = UDim2.new(1, -20, 0, 28)
+resetTargetBtn.Position = UDim2.new(0, 10, 1, -100)
+resetTargetBtn.BackgroundColor3 = Color3.fromRGB(68, 36, 44)
+resetTargetBtn.Font = Enum.Font.GothamBold
+resetTargetBtn.Text = "RESET TARGET (HP / KILL)"
+resetTargetBtn.TextColor3 = Color3.fromRGB(255, 190, 190)
+resetTargetBtn.TextSize = 10
+resetTargetBtn.Parent = flingFrame
+Instance.new("UICorner", resetTargetBtn).CornerRadius = UDim.new(0, 6)
 
 local flingStartBtn = Instance.new("TextButton")
 flingStartBtn.Size = UDim2.new(0.5, -14, 0, 32)
@@ -1290,6 +1721,42 @@ local function rebuildPlayerList()
 		end
 	end
 end
+
+specBtn.MouseButton1Click:Connect(function()
+	Fling.Spectating = not Fling.Spectating
+	local cam = workspace.CurrentCamera
+	if Fling.Spectating and selectedPlayer and selectedPlayer.Character then
+		local tHum = selectedPlayer.Character:FindFirstChildOfClass("Humanoid")
+		if cam and tHum then
+			cam.CameraSubject = tHum
+			specBtn.Text = "SPECTATE: ON"
+			setStatus("Spectating: " .. selectedPlayer.Name)
+		end
+	else
+		Fling.Spectating = false
+		restoreCamera()
+		specBtn.Text = "SPECTATE: OFF"
+		setStatus("Spectate OFF")
+	end
+end)
+
+gotoBtn.MouseButton1Click:Connect(function()
+	if not selectedPlayer or not selectedPlayer.Character then
+		setStatus("GOTO: Select a player first")
+		return
+	end
+	local tHrp = selectedPlayer.Character:FindFirstChild("HumanoidRootPart")
+	local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+	if tHrp and hrp then
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.CFrame = tHrp.CFrame * CFrame.new(0, 0, 3)
+		setStatus("TP'd to " .. selectedPlayer.Name)
+	end
+end)
+
+resetTargetBtn.MouseButton1Click:Connect(function()
+	resetTargetPlayer(selectedPlayer)
+end)
 
 flingOpenBtn.MouseButton1Click:Connect(function()
 	rebuildPlayerList()
